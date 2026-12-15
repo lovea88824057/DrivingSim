@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DrivingSim · 孪生场景对比</title>
+<style>
+:root{color-scheme:dark;--a:#57dfc7;--b:#ffb06c;--line:#2a3949;--bg:#0b111b;--mut:#a1b2c6}*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#eef4fc;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}main,header>div{max-width:1580px;padding:0 3%;margin:auto}header{border-bottom:1px solid var(--line);background:#101927}header>div,.row,.bar,.left{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header>div{height:66px}header b{font-size:22px;letter-spacing:-.6px}em{font-style:normal;color:var(--a)}a{color:var(--a);text-decoration:none}
+h1,h2,p{margin:0}h1{font-size:25px}h2{font-size:16px}small,p,.mut{color:var(--mut);font-size:13px}.kicker{font:12px/1.8 Consolas,monospace;letter-spacing:1.5px;color:var(--a)}
+button,select,.btn{color:#c9d5e5;background:#172334;font:inherit;border:1px solid var(--line);border-radius:7px;padding:7px 13px;cursor:pointer}button:hover,select:hover,.btn:hover{border-color:var(--a)}
+#cases{display:flex;gap:9px;flex-wrap:wrap;margin:18px 0 14px}button.on{background:#133933;color:var(--a);border-color:#32796e}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}.card,.bar{background:#121e2c;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.card .row{min-height:59px;padding:10px 16px}#titleB{color:var(--b)}.shot{overflow:hidden;background:#090e15;position:relative}.shot img{display:block;width:100%;cursor:zoom-in}.zoom img{transform:scale(2.6);transform-origin:50% 65%;cursor:zoom-out}.shot code{position:absolute;top:10px;left:12px;background:#081324bd;padding:3px 8px;border-radius:4px;font-size:12px}
+.bar{padding:12px 18px;margin:14px 0;flex-wrap:nowrap}#time{width:100%;min-width:50px;accent-color:var(--a)}#clock{white-space:nowrap}#play{background:var(--a);color:#0a1a1d;font-weight:700}
+.info{padding:17px 20px;margin-bottom:16px}.info p{margin-top:7px}.numbers{display:flex;gap:32px;align-items:center;flex-wrap:wrap}.number{font:600 20px/1.6 Consolas,monospace}.number span{font-size:13px;font-weight:400}
+@media(max-width:800px){.grid{grid-template-columns:1fr}header>div{height:auto;padding:10px}header .mut{display:none}.bar{padding:9px;gap:6px}button,select,.btn{padding:6px}#clock{font-size:11px}.numbers{gap:13px}}
+</style></head>
+<body><header><div><div class="left"><b>Driving<em>Sim</em></b><span class="mut">/　场景实验室</span></div>
+<div class="left"><a href="recipe.json">实验配置</a><a id="manifest" class="btn">帧标注 ↗</a><a id="video" class="btn">前视视频 ↗</a></div></div></header>
+<main><div class="row" style="margin-top:18px"><div><div class="kicker" id="kicker"></div><h1>同一段道路，不同的交通场景</h1></div>
+<div class="left"><select id="cam" aria-label="相机"></select><button id="zoom">局部放大</button></div></div>
+<div id="cases"></div><div class="grid" id="shots">
+<div class="card"><div class="row"><h2><em> A　参考场景</em></h2><select id="ref" aria-label="参考场景"></select></div><div class="shot"><img id="a" alt="对照图"><code></code></div></div>
+<div class="card"><div class="row"><h2 id="titleB"></h2><span class="mut" id="size"></span></div><div class="shot"><img id="b" alt="实验图"><code></code></div></div>
+</div><div class="bar"><button id="prev">❮</button><button id="play">▶</button><button id="next">❯</button><input id="time" type="range" min="0" value="0" aria-label="时间"><code id="clock"></code><button id="speed">1×</button></div>
+<div class="card info"><div class="row"><div><h2 id="action"></h2><p id="event"></p></div><div class="numbers" id="nums"></div></div></div>
+<div class="card info"><h2>如何看这组数据</h2><p>先把左侧切成“日志相机”，右侧选“原始重建”，查看重建本身的差异。再以“原始重建”为参考，切换不同车辆行为。点击画面可同步放大，方向键逐帧查看，空格播放。</p>
+<p>前视角差取当前前视相机相对于编辑车辆的方向，与日志里同一资产各帧视线方向的最小夹角。即使切换旁视，数值仍描述前视。距离短于日志、角差较大时请重点检查车身边缘。几何指标无法判断遮挡及实际纹理质量。</p>
+<p id="rejections"></p></div></main>
+<script>
+const data=/*DATA*/;
+const $=s=>document.getElementById(s), clips=data.clips;
+const labels={base:"原始重建",same_lane:"同车道移近",move:"旁车移入",clone_brake:"复制并制动",cutin:"左侧切入"};
+const name=c=>labels[c.name]||c.name;
+let active=clips.find(c=>c.name==="clone_brake")||clips.at(-1), i=0,timer,rate=1;
+const add=(el,t,v)=>el.add(new Option(t,v));
+for(const cam of data.cameras)add($("cam"),["前视","左前","右前"][cam],cam);
+add($("ref"),"日志相机","base/log");
+for(const c of clips){
+ add($("ref"),name(c),c.name);
+ const btn=document.createElement("button");btn.textContent=name(c);btn.onclick=()=>{stop();active=c;if(c.name===$("ref").value)$("ref").value=c.name==="base"?"base/log":"base";draw()};$("cases").append(btn);
+}
+$("ref").value=clips.length>1?"base":"base/log";
+$("kicker").textContent=data.scene+"　/　"+data.cameras.length+" 路相机　/　"+data.t.length+" 帧";
+$("size").textContent=data.size.join(" × ")+"　·　PNG";
+$("video").hidden=!data.video;
+$("time").max=data.t.length-1;
+$("rejections").textContent=data.rejected.map(r=>r.name+"　"+r.reason).join(" · ");
+function draw(){
+ const file=String(i).padStart(4,'0')+"_"+$("cam").value+".png";
+ $("a").src=$("ref").value+"/"+file;$("b").src=active.name+"/"+file;
+ $("titleB").textContent="B　"+name(active);
+ document.querySelectorAll(".shot code").forEach(n=>n.textContent="CAM "+$("cam").value+"　/　"+(i+1)+" · "+data.t.length);
+ document.querySelectorAll("#cases button").forEach((n,j)=>n.classList.toggle("on",clips[j]===active));
+ $("clock").textContent=data.t[i].toFixed(2)+" / "+data.t.at(-1).toFixed(2)+" s";$("time").value=i;
+ $("manifest").href=active.name+"/manifest.json";$("video").href=active.name+"/front.mp4";
+ const v=active.view[i][0], edit=active.edits[0];
+ $("action").textContent=active.edits.map(e=>e.op==="remove"?"移除 #"+e.track_id:e.op==="clone"?"保留原车 #"+e.source_id+"，新增独立车辆 #"+(e.track_id??v.track_id):"移动原车 #"+e.track_id).join(" · ")||"原始日志位姿 · 无场景编辑";
+ $("event").textContent=(edit&&edit.forward!=null?"初始纵向 "+edit.forward+" m　":"")+((edit?.events||[]).map(e=>e.start_s+" s 后"+(e.type==="lane_change"?"横移到 "+e.target_left_m+" m":"加速度 "+e.acceleration_mps2+" m/s²")+"，持续 "+e.duration_s+" s").join(" · ")||"沿日志道路行驶")+"　·　保留原色";
+ $("nums").innerHTML=v?[["距前视相机",v.distance_m.toFixed(2)+" m"],["前视角差",v.nearest_angle_deg.toFixed(2)+"°"],["距离检查",v.closer_than_log?"近于日志":"未近于日志"]].map(([k,n])=>'<div><small>'+k+'</small><div class="number">'+n+'</div></div>').join(""):"";
+}
+function stop(){clearInterval(timer);timer=null;$("play").textContent="▶"}
+function play(){if(timer){stop();return}if(i===data.t.length-1)i=0;draw();$("play").textContent="Ⅱ";timer=setInterval(()=>{if(i<data.t.length-1)i++;draw();if(i===data.t.length-1)stop()},1000/data.fps/rate)}
+function seek(k){stop();i=Math.max(0,Math.min(data.t.length-1,k));draw()}
+$("speed").onclick=()=>{rate=rate===1 ? .5 : 1;$("speed").textContent=rate+"×";if(timer){stop();play()}};
+$("play").onclick=play;$("time").oninput=e=>seek(+e.target.value);$("prev").onclick=()=>seek(i-1);$("next").onclick=()=>seek(i+1);
+$("cam").onchange=$("ref").onchange=draw;
+$("zoom").onclick=$("shots").onclick=e=>{if(e.target.id==='zoom'||e.target.tagName==='IMG')$("zoom").textContent=$("shots").classList.toggle("zoom")?"恢复全图":"局部放大"};
+document.onkeydown=e=>{if(e.target.matches("input,select,button"))return;if(e.code==="Space"){e.preventDefault();play()}if(e.key==="ArrowRight")seek(i+1);if(e.key==="ArrowLeft")seek(i-1)};
+draw();
+</script></body></html>

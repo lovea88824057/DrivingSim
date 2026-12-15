@@ -8,13 +8,5 @@
     "left_m": 0,
     "speed_mps": "ego"
   },
-  "appearance": {
-    "body_tint_rgb": [
-      0.8,
-      0.04,
-      0.02
-    ],
-    "strength": 0.9
-  },
   "events": []
 }

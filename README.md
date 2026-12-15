@@ -1,6 +1,75 @@
 # DrivingSim
 
-用同一份 Waymo 002 动态 Street Gaussians 场景比较 SparseDrive 和 SimWAM 的闭环轨迹。环境负责相机、交通参与者、自车控制和评估。模型仓库保留网络、采样分布、损失、反向传播和优化器。模型进程直接导入 `drivingsim`，渲染器独立运行。
+在同一份 Waymo 002 动态 Street Gaussians 场景上编辑交通、生产孪生数据，或比较 SparseDrive 和 SimWAM 的闭环轨迹。默认保留车辆原色。旧实验回放中的红色 SUV 属于历史配置。
+
+| 独立模块 | 用途 | WSL 仓库根目录运行 |
+| --- | --- | --- |
+| [SceneEditor](drivingsim/editor.py) | 选择车辆，复制、移动、移除、制动或换道 | `bash scripts/studio.sh` |
+| [Data Generator](drivingsim/generator.py) | 从 JSON 批量生产配对图像、相机标定、车辆位姿和对比回放 | `bash scripts/generate.sh examples/twins.json` |
+| [DrivingEnv](drivingsim/env.py) | 规划模型闭环评估和训练采样 | `bash scripts/compare.sh` 或 `bash scripts/train.sh sparsedrive --smoke` |
+
+前两个模块只加载已有 3DGS 场景，默认回放日志自车轨迹。使用方法、输出格式、质量筛选和画质诊断见 [场景实验室指南](docs/scene_lab.md)。本机五组样例打开 `runs/scene_lab/index.html`，白车边缘对照打开 `runs/scene_lab/quality/index.html`。
+
+## 整体架构
+
+三条入口共享 [SceneSession](drivingsim/session.py) 的日志、道路参考线和常驻渲染器。下方第一张图说明独立入口，第二张图展开规划模型闭环。
+
+```mermaid
+flowchart TB
+    UI["场景编辑器 · 实时预览"] --> E["SceneEditor"]
+    D["Data Generator · 批量配置"] --> E
+    E -->|相机帧与车辆状态| D
+    D --> F["PNG · JSON · MP4 · 配对回放"]
+    P["SparseDrive 或 SimWAM"] <--> L["DrivingEnv"]
+    E --> S["SceneSession · 日志与道路"]
+    L --> S
+    S <--> G["Street Gaussians 渲染子进程"]
+```
+
+**共享仿真环境 + 独立模型适配器 + 模型侧训练器**。下图按代码归属展示各模块的分工。两条模型分支每次只启用一条，做对比时依次运行。要看一个回合里各模块的调用顺序，见[闭环数据流](#闭环数据流)。
+
+```mermaid
+flowchart TB
+    subgraph Models["模型与强化学习"]
+        RL1["GRPO + LoRA"] -->|更新规划头| SD["SparseDrive"]
+        RL2["GRPO + Action Head"] -->|更新纵向偏置| SW["SimWAM"]
+    end
+
+    subgraph DS["DrivingSim · 独立仿真平台"]
+        A["模型适配器<br/>policies/"]
+        E["DrivingEnv<br/>reset / step / rollout"]
+        B["自车运动学模型"]
+        C["脚本前车或规则后车"]
+        R["回合指标与回报"]
+        V["配对检查与可视化"]
+        A -->|自车系轨迹| E
+        E -->|Observation| A
+        E --> B
+        E --> C
+        E -->|回合记录| R
+        R -->|评估指标| V
+    end
+
+    subgraph GS["Street Gaussians"]
+        G["Waymo 002 动态场景"] --> I["新位姿多相机渲染"]
+    end
+
+    SD <--> A
+    SW <--> A
+    B -->|自车位姿| G
+    C -->|目标车位姿| G
+    I -->|图像与标定| E
+    R -.->|分组采样| RL1
+    R -.->|分组采样| RL2
+```
+
+实线表示模块间的数据交换与参数更新，虚线表示训练时回传给当前训练器的回合指标。适配器和 `DrivingEnv` 都在当前模型的 Python 进程中运行，只有渲染器使用独立的 3DGS 环境。
+
+| 想改什么 | 从哪里入手 |
+| --- | --- |
+| 模型输入、输出和坐标转换 | [SparseDrive 适配器](drivingsim/policies/sparsedrive.py) 或 [SimWAM 适配器](drivingsim/policies/simwam.py) |
+| 自车如何执行轨迹、其他车如何响应 | [自车控制](drivingsim/geometry.py)、[脚本车辆](drivingsim/actors.py)、[响应规则](drivingsim/traffic.py) |
+| 奖励、采样和权重更新 | [公共回报](drivingsim/rewards.py)、[分组采样](drivingsim/training.py)、[模型侧训练入口](#模型侧训练入口) |
 
 ## 先看本机结果
 
@@ -102,24 +171,41 @@ with DrivingEnv(cfg, work_dir) as env:
 
 两者采用组内相对优势和裁剪目标，冻结其余模型参数。策略采样和更新由各自项目负责，环境不对渲染和车辆动力学反传。SimWAM 训练增加了跟车风险惩罚，复评统一使用 [rewards.py](drivingsim/rewards.py)。[patches.py](drivingsim/policies/patches.py) 在新加载的基线上应用一次小参数文件，原始权重不变。
 
-## 架构与数据流
+## 闭环数据流
+
+把[整体架构](#整体架构)中的一条模型分支展开，就能看到一次 [`DrivingEnv.rollout()`](drivingsim/env.py) 如何运行。这里将当前模型和它的适配器合为一列。SparseDrive 使用三路图像，输出 6 点。SimWAM 使用单前视和自车状态，输出 8 点。两者都用前 6 点跟踪，每次只执行约 0.5 秒。
 
 ```mermaid
-flowchart LR
-    C[场景 JSON 与日志] --> E[DrivingEnv.reset]
-    E --> R[Street Gaussians 子进程]
-    R -->|相机与标定| O[Observation]
-    O --> S[SparseDrive 三路图像]
-    O --> W[SimWAM 单目与自车状态]
-    S -->|6 点| A[统一自车系轨迹]
-    W -->|8 点取前 6 点| A
-    A --> B[自行车模型跟踪]
-    B --> T[脚本前车或规则后车]
-    T -->|新位姿和新时间戳| R
-    T -->|回合结束| M[公共指标与回报]
-    M --> P[模型侧训练器]
-    M --> V[配对检查和 HTML 回放]
+sequenceDiagram
+    participant T as 训练器或评估入口
+    participant E as DrivingEnv
+    participant P as 适配器与当前模型
+    participant G as Street Gaussians
+    T->>E: rollout(policy, case)
+    E->>P: reset() 清空模型缓存
+    E->>E: reset() 初始化自车和目标车
+    opt SparseDrive 预热
+        E->>G: 依次请求 4 帧历史视角
+        G-->>E: 历史图像与标定
+        E->>P: 逐帧更新缓存，不执行轨迹
+    end
+    E->>G: 请求初始视角
+    G-->>E: 初始图像与标定
+    loop 默认 8 个控制步
+        E->>P: policy(obs) 输入当前观测
+        P-->>E: 自车系轨迹，前向和左向为正
+        E->>E: step(plan) 推进自车和目标车
+        E->>G: 发送新位姿和下一帧编号
+        G-->>E: 新图像与标定，组成下一次观测
+    end
+    opt 评估回放
+        E->>P: 额外预测终止帧，仅供展示
+    end
+    E->>E: 根据完整回合记录计算回报
+    E-->>T: Episode 包含轨迹和指标
 ```
+
+**闭环的关键在 `step(plan)`。** 例如第 1 步向右偏了 0.2 m，第 2 步就用这个新位姿渲染的图像重新规划。训练时，`groups()` 收齐同一场景的一组回合后，训练器才更新参数。评估时，[report.py](drivingsim/report.py) 读取两次独立运行的结果，按场景和时间戳配对回放。
 
 单次运行只启用一个模型。两模型对比在 12 GB 显卡上顺序启动两个 Python，各自复用一个 3DGS 渲染子进程。控制消息用 JSON 行，图像和矩阵用临时 NPZ 传递。两模型共用 [env.py](drivingsim/env.py)、[geometry.py](drivingsim/geometry.py)、[traffic.py](drivingsim/traffic.py) 和 [renderer.py](drivingsim/renderer.py)。[sg_worker.py](drivingsim/sg_worker.py) 在 3DGS 环境中加载场景，核验实际渲染的目标车位姿。
 

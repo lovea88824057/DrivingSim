@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DrivingSim · 场景编辑</title>
+<style>
+*{box-sizing:border-box;color-scheme:dark}body{background:#0b121c;color:#e7f0fa;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;margin:0}header{padding:17px 4%;border-bottom:1px solid #29394a;background:#101a28;font-size:21px;font-weight:700}small,p{color:#a5b8cb}em{font-style:normal;color:#60ddc9}
+main{margin:auto;max-width:1360px;padding:26px 4%;display:grid;grid-template-columns:306px minmax(0,1fr);align-items:start;gap:22px}
+h2{font-size:17px;margin-top:0}section{background:#131e2b;border:1px solid #29394a;border-radius:15px;padding:18px}
+select,input,button{display:block;width:100%;padding:9px;background:#0b1521;border:1px solid #354a5c;border-radius:7px;font:inherit;margin:4px 0 12px;accent-color:#60ddc9}
+button{cursor:pointer;background:#243449}button:first-of-type{background:#60ddc9;color:#0a181c;font-weight:bold}button:disabled{opacity:.5}img{width:100%;aspect-ratio:800/533;display:block;border-radius:8px;background:#0c1420}p{font-size:13px;margin:7px 0;word-break:break-all}.row{display:flex;gap:10px;justify-content:space-between}.row label{min-width:0}#status{color:#ffbf8a;white-space:pre-wrap}
+@media(max-width:850px){main{grid-template-columns:1fr}section:last-child{grid-row:1}}
+</style>
+<header>Driving<em>Sim</em>　<small>场景编辑　/　Waymo 002</small></header>
+<main><section>
+<h2>车辆与行为</h2>
+<div class="row"><label>车辆<select id="source"></select></label><label style="flex:1">操作<select id="op"><option value="clone">复制并保留原车</option><option value="move">移动原车</option><option value="remove">移除原车</option><option value="base">原始重建</option></select></label></div>
+<div id="fields">
+<div class="row"><label>前方 m<input id="s" type="number" value="18" step="0.5"></label><label>左侧 m<input id="l" type="number" value="0" step="0.5"></label></div>
+<label>初速 m/s<input id="v" type="number" placeholder="默认跟随自车初速" min="0" step="0.5"></label>
+<label>行为<select id="mode"><option value="brake">制动</option><option value="cruise">匀速</option><option value="lane_change">换道</option></select></label>
+<div id="event"><div class="row"><label>开始 s<input id="start" type="number" value="1" step="0.1"></label><label>持续 s<input id="duration" type="number" value="1.5" step="0.1"></label></div>
+<label><span id="label">加速度 m/s²</span><input id="value" type="number" value="-3" step="0.5"></label></div></div>
+<button id="preview">渲染当前帧</button><button id="export">导出 31 帧三相机对照组</button>
+<p>保留车辆原始颜色。自车沿日志行驶。输入左侧 3.5 m，换道目标设为 0，可模拟左侧切入。</p>
+</section><section>
+<div class="row"><h2>前视预览</h2><em id="clock"></em></div>
+<img id="image" alt="当前场景预览"><input type="range" min="0" max="30" value="0" id="slider" aria-label="帧">
+<p id="status"></p><p id="check"></p></section></main>
+<script>
+const ids=/*IDS*/;
+const $=id=>document.getElementById(id);
+for(const id of ids)$('source').add(new Option('#'+id,id));if(ids.includes(4))$('source').value=4;
+function fields(){
+ $('fields').hidden=['remove','base'].includes($('op').value);$('event').hidden=$('mode').value==='cruise';
+ $('clock').textContent='第 '+(1+Number($('slider').value))+' / 31 帧';
+}
+function edits(){
+ const op=$('op').value, id=+$('source').value;
+ if(op==='base')return [];
+ const result={op,[op==='clone'?'source_id':'track_id']:id};
+ if(op!=='remove'){
+  result.forward=+$('s').value;result.left=+$('l').value;result.speed=$('v').value===''?'ego':+$('v').value;
+  const type=$('mode').value;
+  if(type!=='cruise')result.events=[{type,start_s:+$('start').value,duration_s:+$('duration').value,[type==='brake'?'acceleration_mps2':'target_left_m']:+$('value').value}];
+ }
+ return [result]
+}
+async function run(op){
+ fields();const inputs=document.querySelectorAll('button,input,select');inputs.forEach(e=>e.disabled=true);
+ $('status').textContent=op==='preview'?'正在渲染当前帧…':'正在导出原始重建与编辑场景，请等待…';
+ try{
+ const r=await fetch('/'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({offset:+$('slider').value,edits:edits()})});
+ const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
+ if(d.image){
+ $('image').src='data:image/png;base64,'+d.image;
+ $('check').textContent=d.view.map(v=>'#'+v.track_id+'　前视角差 '+v.nearest_angle_deg.toFixed(2)+'°　距相机 '+v.distance_m.toFixed(1)+' m'+(v.closer_than_log?'　近于记录距离，建议复核边缘':'')).join(' ');
+ $('status').textContent='当前帧已渲染';
+ }else $('status').textContent='导出成功　'+d.path
+ }catch(error){$('status').textContent='未更新画面　'+error.message}
+ finally{inputs.forEach(e=>e.disabled=false)}
+}
+$('mode').onchange=()=>{fields();$('label').textContent=$('mode').value==='brake'?'加速度 m/s²':'目标左距 m';$('value').value=$('mode').value==='brake'?-3:0};
+$('op').onchange=fields;
+document.querySelectorAll('input,select').forEach(e=>e.addEventListener('input',()=>{fields();$('status').textContent='参数已变化，点击渲染更新预览'}));
+$('slider').onchange=$('preview').onclick=()=>run('preview');$('export').onclick=()=>run('export');
+run('preview');
+</script></html>

@@ -43,13 +43,14 @@ def evaluate(cfg, planner, dest, cases, patch):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=["compare", "sparsedrive", "simwam", "report"])
+    p.add_argument("action", choices=["generate", "compare", "sparsedrive", "simwam", "report"])
     p.add_argument("--config", type=Path, default=Path("waymo002.json"))
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--cases", nargs="+", choices=list(CASES), default=list(CASES))
     for name in ("sparsedrive", "simwam"):
         p.add_argument("--" + name + "-patch", type=Path)
     p.add_argument("--after", type=Path, help="Second run for before / after replay")
+    p.add_argument("--recipe", type=Path)
     opt = p.parse_args()
     if len(set(opt.cases)) != len(opt.cases):
         p.error("Each scenario must be unique")
@@ -60,6 +61,14 @@ def main():
         build(root, opt.after)
         return
     cfg = settings(opt.config)
+    if opt.action == "generate":
+        import json
+        from .generator import generate
+
+        if not opt.recipe:
+            p.error("generate requires --recipe")
+        generate(cfg, json.loads(opt.recipe.read_text(encoding="utf-8")), root)
+        return
     if opt.action == "compare":
         root.mkdir(exist_ok=False, parents=True)
         for name in ("sparsedrive", "simwam"):

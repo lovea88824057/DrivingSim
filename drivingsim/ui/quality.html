@@ -1,0 +1,36 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DrivingSim · 白色车辆轮廓诊断</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;color:#eff4fb;background:#0b121c;max-width:1250px;padding:24px;margin:auto}h1{margin:10px 0 7px}small,p{color:#afc0d2;margin:7px 0}b,a{color:#64dfcc;text-decoration:none}header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+section{display:grid;gap:15px;grid-template-columns:repeat(auto-fit,minmax(min(348px,100%),1fr));margin:18px 0}
+article,footer{border:1px solid #324154;background:#14202e;border-radius:13px;padding:14px}h3{margin:0;font-size:16px}article p{font-size:13px;margin-bottom:0}span{color:#ffb574}code{color:#9db4ce}
+.window{height:216px;overflow:hidden;position:relative;margin:12px 0 8px;border-radius:7px;background:#0e1620}
+img{position:absolute;image-rendering:pixelated;transform-origin:0 0}footer p{margin-bottom:10px}
+</style>
+<header><b>DrivingSim　/　画质诊断</b><a href="audit.json">查看原始测量数据 ↗</a></header>
+<h1>同一辆白车，为什么移近后边缘会有花纹？</h1>
+<p>Waymo 002 · 第 20 帧 · 车辆 #4 · 前视 672 × 384 · 无改色。六张图按相同倍率放大，点击可看原始 PNG。放大显示的像素方格与原图中的轮廓拖影需分开看。</p>
+<section id="views"></section><footer><b>这组实验能判断什么</b>
+<p id="comparison"></p><p id="angles"></p>
+<p id="native"></p>
+<p>对照图没有真实世界的同位姿目标车作为真值。最后一张只用于检验观测方向的影响，改朝向会改变车辆语义。可优先选择观测方向、距离与目标位置接近的资产，并将大幅换视角的样本单独标记。</p></footer>
+<script>
+const data=/*DATA*/;
+const tests=[
+["original","原始重建","保持日志中左侧白车的位置，细看下沿和轮胎。"],
+["same","原位回写","走一遍位姿覆盖接口，仍用原车的世界位姿。"],
+["lateral","只横移","保留原始纵向距离、高度和姿态，移到自车前方。"],
+["closer","再移近至 18 m","在上一步基础上只缩短纵向距离，观察车身两侧。"],
+["script","你看到的场景","使用道路参考线的高度和朝向，复现此前的脚本。"],
+["aligned","等距离，改变朝向","保持车辆中心不动，仅转动车身，接近原始观察方向。"]];
+for(const [k,note,tip] of tests){
+ const v=data.views[k], [x,y]=v.center_xy;
+ const card=document.createElement("article");
+ card.innerHTML='<div class="row"><h3>'+note+'</h3><span>'+v.azimuth_deg.toFixed(2)+'°</span></div><a href="'+k+'.png"><div class="window"><img alt="'+note+'" src="'+k+'.png" style="width:1344px;left:calc(50% - '+2*x+'px);top:calc(50% - '+2*y+'px)"></div></a><p>'+tip+'</p>';
+ document.getElementById("views").append(card)
+}
+const text=(k,v)=>document.getElementById(k).textContent=v;
+text("comparison","原位回写对原始渲染的像素最大误差为 "+data.original_vs_same.peak+"。"+(data.previous_vs_current?"脚本复现与历史 PNG 最大误差为 "+data.previous_vs_current.peak+"。":"")+"这些 PNG 在视频编码之前已经生成。");
+text("angles","角度以车尾方向为基准。记录期间前视相机对这辆车的几何方位角范围约为 "+data.estimated_log_azimuth_range_deg.map(x=>x.toFixed(2)+"°").join(" 至 ")+"。脚本中的角度超出这段范围，更近的距离还放大了轮廓误差。可见性与其他相机的覆盖情况需要另行评估。");
+if(data.training_view)text("native","另取 "+data.training_view.length+" 帧，按训练视角的 800 × 533 画幅对照本机保存的 Street Gaussians 评估图，未编辑画面的 RGB 通道最大误差为 "+Math.max(...data.training_view.map(t=>t.bridge_vs_saved_sg.peak))+" / 255。该检查验证原位渲染的一致性。");
+</script></html>

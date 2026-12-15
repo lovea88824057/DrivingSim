@@ -1,0 +1,22 @@
+{
+  "frames": 31,
+  "stride": 1,
+  "cameras": [0, 1, 2],
+  "video": true,
+  "variants": [
+    {"name": "same_lane", "edits": [
+      {"op":"move","track_id":6,"forward":18}
+    ]},
+    {"name": "move", "edits": [
+      {"op": "move", "track_id": 4, "forward": 18}
+    ]},
+    {"name": "clone_brake", "edits": [
+      {"op": "clone", "source_id": 4, "track_id": 1004, "forward": 18,
+       "events": [{"type": "brake","start_s":1,"duration_s":1.5,"acceleration_mps2":-3}]}
+    ]},
+    {"name": "cutin", "edits": [
+      {"op":"move","track_id":4,"forward":18,"left":3.5,
+       "events":[{"type":"lane_change","start_s":0.25,"duration_s":2.5,"target_left_m":0}]}
+    ]}
+  ]
+}

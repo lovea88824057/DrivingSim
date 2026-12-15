@@ -60,6 +60,7 @@ class GaussianWorker:
         camera_ids=None,
         exclude_actor_ids=None,
         full_front=False,
+        training_view=False,
     ):
         request = {
             "index": index,
@@ -68,6 +69,10 @@ class GaussianWorker:
             "reference": reference,
             "include_original": include_original,
         }
+        if training_view:
+            if full_front:
+                raise ValueError("Choose either the training camera or resized front")
+            request["training_view"] = True
         if full_front:
             request["full_front"] = True
         if lidar_forward is not None:

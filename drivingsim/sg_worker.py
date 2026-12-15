@@ -6,6 +6,7 @@ The camera moves with simulated ego. Actor reference ego stays on the log.
 
 import argparse
 import contextlib
+import copy
 import gc
 import json
 import math
@@ -49,9 +50,12 @@ def main():
         # and masks into RAM just to discard them before the first request.
         from unittest.mock import patch
 
+        original_sizes = {}
+
         def calibrated_cameras(infos, resolution_scale):
             cameras = []
             for info in infos:
+                original_sizes[info.image_name] = (info.width, info.height)
                 scale = min(1.0, 1600 / info.width) / resolution_scale
                 K = info.K.copy()
                 K[:2] *= scale
@@ -118,8 +122,8 @@ def main():
 
     # Change only transient SH features of neutral, bright body Gaussians.
     # Learned parameters stay untouched, and removing the request restores them.
-    for track_id, object_model in object_models.items():
-        original_features = object_model.get_features_fourier
+    def bind_features(track_id, object_model):
+        original_features = type(object_model).get_features_fourier.__get__(object_model)
 
         def painted_features(self, frame, _track=track_id, _original=original_features):
             features = _original(frame)
@@ -144,6 +148,43 @@ def main():
             return result
 
         object_model.get_features_fourier = types.MethodType(painted_features, object_model)
+
+    for track_id, object_model in object_models.items():
+        bind_features(track_id, object_model)
+
+    # Each render request owns its instances. Share immutable Gaussian tensors,
+    # but give each clone a separate scene-graph name, pose and feature binding.
+    clones = {}
+
+    def set_instances(edits):
+        for track_id, name in clones.items():
+            gaussians.obj_list.remove(name)
+            del gaussians.model_name_id[name]
+            gaussians.models_num -= 1
+            delattr(gaussians, name)
+            del object_models[track_id]
+        clones.clear()
+        for edit in edits:
+            if "source_id" not in edit:
+                continue
+            track_id, source = int(edit["track_id"]), int(edit["source_id"])
+            if (
+                track_id < 0
+                or track_id in object_models
+                or source not in object_models
+                or source in clones
+            ):
+                raise ValueError("Clone needs a fresh track ID and an original source")
+            model = copy.copy(object_models[source])
+            name = f"obj_{track_id:03d}"
+            model.track_id, model.model_name = track_id, name
+            bind_features(track_id, model)
+            setattr(gaussians, name, model)
+            gaussians.model_name_id[name] = gaussians.models_num
+            gaussians.models_num += 1
+            gaussians.obj_list.append(name)
+            object_models[track_id] = model
+            clones[track_id] = name
 
     def override_world_pose(track_id, camera):
         override = actor_overrides[int(track_id)]
@@ -209,6 +250,9 @@ def main():
                 "timestamps": timestamps,
                 "source_frame_ids": [int(by_frame[i][0].meta["frame"]) for i in frame_ids],
                 "log_ego_poses": np.asarray(poses).tolist(),
+                "front_centers": [
+                    by_frame[i][0].get_extrinsic()[:3, 3].tolist() for i in frame_ids
+                ],
                 "camera_ids": camera_ids,
                 "ego_from_lidar": default_ego_from_lidar.tolist(),
             }
@@ -220,6 +264,10 @@ def main():
         request = json.loads(line)
         if request.get("op") == "stop":
             break
+        edits = request.get("actor_overrides", [])
+        if len({int(e["track_id"]) for e in edits}) != len(edits):
+            raise ValueError("Duplicate track ID")
+        set_instances(edits)
         if request.get("op") == "actor_catalog":
             with torch.no_grad():
                 tracks = [
@@ -305,11 +353,16 @@ def main():
         if any(int(track_id) not in object_models for track_id in excluded_ids):
             raise ValueError("Excluded actor has no reconstructed model.")
         excluded_names = [object_models[int(track_id)].model_name for track_id in excluded_ids]
+        training_view = request.get("training_view", False)
+        intrinsics, extrinsics, camera_times = [], [], []
         rendered_actor_states = []
         with contextlib.redirect_stdout(sys.stderr), torch.no_grad():
             for cam_id in selected_cameras:
                 template = by_frame[frame][cam_id]
                 camera_from_world = np.linalg.inv(delta @ template.get_extrinsic())
+                if training_view and np.array_equal(reference_pose, simulated_pose):
+                    camera_from_world[:3, :3] = template.R.T
+                    camera_from_world[:3, 3] = template.T
                 # Match SparseDrive's deterministic width resize and bottom crop.
                 width, height = 704, 256
                 resize = width / template.image_width
@@ -324,6 +377,16 @@ def main():
                     intrinsic = template.get_intrinsic().copy()
                     intrinsic[0] *= width / template.image_width
                     intrinsic[1] *= height / template.image_height
+                if training_view:
+                    # Match the 002 checkpoint's loadCam downscale and pixel grid.
+                    w, h = original_sizes[template.image_name]
+                    scale = min(1.0, 800 / w)
+                    width, height = int(w * scale), int(h * scale)
+                    intrinsic = template.get_intrinsic().copy()
+                    intrinsic[:2] *= width / template.image_width
+                intrinsics.append(intrinsic)
+                extrinsics.append(camera_from_world)
+                camera_times.append(template.meta["timestamp"])
                 if request.get("include_original", False):
                     from PIL import Image
 
@@ -333,8 +396,13 @@ def main():
                         original_height = int(original.height * original_resize)
                         # SparseDrive's official ResizeCropFlipImage uses PIL's
                         # RGB default (bicubic), including its antialiasing.
-                        original = original.resize(
-                            (width, original_height), Image.Resampling.BICUBIC
+                        original = original.convert("RGB").resize(
+                            (width, original_height),
+                            (
+                                Image.Resampling.BILINEAR
+                                if training_view
+                                else Image.Resampling.BICUBIC
+                            ),
                         )
                         original = original.crop(
                             (0, original_height - height, width, original_height)
@@ -348,8 +416,16 @@ def main():
                     id=template.id,
                     R=camera_from_world[:3, :3].T,
                     T=camera_from_world[:3, 3],
-                    FoVx=2 * math.atan(width / (2 * intrinsic[0, 0])),
-                    FoVy=2 * math.atan(height / (2 * intrinsic[1, 1])),
+                    FoVx=(
+                        template.FoVx
+                        if training_view
+                        else 2 * math.atan(width / (2 * intrinsic[0, 0]))
+                    ),
+                    FoVy=(
+                        template.FoVy
+                        if training_view
+                        else 2 * math.atan(height / (2 * intrinsic[1, 1]))
+                    ),
                     K=intrinsic,
                     image=torch.zeros(3, height, width),
                     image_name=template.image_name,
@@ -364,7 +440,7 @@ def main():
                         height / (2 * math.tan(camera.FoVy / 2)),
                     ],
                     [intrinsic[0, 0], intrinsic[1, 1]],
-                    rtol=1e-6,
+                    rtol=0.002 if training_view else 1e-6,
                 )
                 result = renderer.render(camera, gaussians, exclude_list=excluded_names)
                 # Independently recover transforms actually used by the Gaussian
@@ -395,15 +471,15 @@ def main():
                         np.testing.assert_allclose(
                             value["world_pose"], expected, atol=2e-4, rtol=1e-5
                         )
-                images.append(
-                    (result["rgb"].clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255).astype(
-                        np.uint8
-                    )
-                )
+                pixels = result["rgb"].clamp(0, 1).permute(1, 2, 0) * 255
+                # Match torchvision.save_image on data exports. Planner input stays unchanged.
+                if training_view:
+                    pixels = pixels + 0.5
+                images.append(pixels.to(torch.uint8).cpu().numpy())
                 intrinsic4 = np.eye(4)
                 intrinsic4[:3, :3] = intrinsic
                 projection_mats.append(intrinsic4 @ camera_from_world @ world_from_lidar)
-                if cam_id == 0:
+                if cam_id == 0 or len(images) == 1:
                     actor_positions = (
                         gaussians.obj_trans.cpu().numpy()
                         if gaussians.graph_obj_list
@@ -427,6 +503,9 @@ def main():
             log_ego_pose=reference_pose,
             ego_from_lidar=ego_from_lidar,
             camera_ids=np.asarray(selected_cameras),
+            intrinsics=np.asarray(intrinsics),
+            camera_from_world=np.asarray(extrinsics),
+            camera_times=np.asarray(camera_times),
             actor_state_ids=np.array(
                 [value["track_id"] for value in rendered_actor_states], dtype=np.int64
             ),
