@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drivingsim"
+version = "0.1.0"
+description = "Street Gaussians closed-loop simulation, planner adapters and offline replay"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.22", "Pillow>=9"]
+
+[project.scripts]
+drivingsim = "drivingsim.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["drivingsim*"]
+
+[tool.setuptools.package-data]
+drivingsim = ["scenarios/*.json", "ui/*"]

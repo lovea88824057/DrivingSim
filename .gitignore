@@ -1,0 +1,11 @@
+*.egg-info/
+__pycache__/
+*.py[cod]
+*.pth
+*.pt
+runs/
+dist/
+build/
+.venv/
+.pytest_cache/
+local.json

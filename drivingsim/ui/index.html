@@ -1,0 +1,37 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DrivingSim · 闭环对比</title><style>/*CSS*/</style></head>
+<body>
+<header>
+<div class="brand"><svg viewBox="0 0 40 40"><rect width="40" height="40" rx="11" fill="#65ead1"/><path d="M5 32Q8 22 20 17T32 6M17 33Q19 27 29 22T38 10" stroke="#101b26" stroke-width="5" fill="none"/></svg>Driving<span>Sim</span></div>
+<nav><button id="live" class="on">同步回放</button><button id="total">评估结果</button><button id="how">架构与接入</button></nav>
+<div class="spacer"></div><select id="pairSelect" aria-label="实验组合" hidden>
+<option value="01">两模型 · 基线</option><option value="23">两模型 · 第二次运行</option>
+<option value="02">SparseDrive · 前后</option><option value="13">SimWAM · 前后</option></select><span class="status"><i></i>已配对</span><button id="download" class="edge">↓　导出数据</button>
+</header>
+<div class="layout">
+<aside><div class="eyebrow">SCENE LIBRARY</div><h2 id="scene"></h2><p class="small" id="source"></p>
+<div class="line"></div><div class="row"><strong>场景列表</strong><code id="count"></code></div>
+<div id="cases"></div>
+<div class="foot"><span class="eyebrow">PLAYBACK</span><p><kbd>空格</kbd> 播放 / 暂停</p><p><kbd>←</kbd> <kbd>→</kbd> 逐帧查看</p><p><kbd>1–5</kbd> 切换场景</p></div></aside>
+<main>
+<div class="row title"><div><div id="over" class="eyebrow"></div><h1 id="name"></h1></div>
+<div id="modes" class="switch"><button class="on" id="dual">▥　双画面对比</button><button id="wipe">◧　滑动叠图</button></div></div>
+<div id="replay">
+<div id="cams">
+<article class="panel a"><div class="camtitle"><b id="planner0"><i></i>SparseDrive</b><span>Stage 2　·　3 路输入</span></div><div class="view"><img id="im0" alt="SparseDrive 自车前视"><div class="osd" id="label0"></div></div><div class="metrics" id="metrics0"></div></article>
+<article class="panel b"><div class="camtitle"><b id="planner1"><i></i>SimWAM</b><span>NAVSIM　·　单前视输入</span></div><div class="view"><img id="im1" alt="SimWAM 自车前视"><div class="osd" id="label1"></div></div><div class="metrics" id="metrics1"></div></article>
+</div>
+<div class="panel" id="split" hidden><div class="view"><img id="base" alt="SimWAM"><img id="clip" alt="SparseDrive"><b class="tag a">SparseDrive</b><b class="tag b">SimWAM</b><div id="divider"></div>
+<input aria-label="左右视图分隔线" id="dividerInput" type="range" min="0" max="100" value="50"></div></div>
+<div class="panel player"><button id="prev" aria-label="上一帧">❮</button><button id="play" aria-label="播放或暂停">▶</button><button id="next" aria-label="下一帧">❯</button>
+<div class="timeline"><div id="ticks"></div><input aria-label="回放时间" id="seek" type="range" min="0" max="8" value="4" step="1"></div>
+<code id="clock"></code><button id="rate" class="edge">1×</button></div>
+<div id="event"></div>
+<div class="charts"><article class="panel plot"><div class="row"><b>行驶状态</b><select id="metric" aria-label="行驶指标"><option value="left">横向偏移 · m</option><option value="v">自车速度 · m/s</option><option value="gap">纵向净距 · m</option><option value="s">前进距离 · m</option><option value="nv">SUV 速度 · m/s</option><option value="ms">推理耗时 · ms</option></select></div><div id="trace"></div><p class="small" id="traceNote"></p></article>
+<article class="panel plot"><div class="row"><b id="chartTitle">轨迹</b><div class="switch compact"><button id="path" class="on">已执行</button><button id="future">当前预测</button><button id="road">双车位置</button></div></div><div id="traj"></div><p class="small" id="trajNote"></p></article></div>
+<div class="legend"><span class="a"><i></i>SparseDrive</span><span class="b"><i></i>SimWAM</span>　显示相机统一为 672 × 384 前视，采用各自闭环位姿。</div>
+</div>
+<div id="scores" hidden></div><div id="docs" hidden></div>
+</main></div>
+<script>const DATA=/*DATA*/;</script><script>/*JS*/</script></body></html>

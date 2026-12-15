@@ -1,0 +1,18 @@
+{
+  "scene": "Waymo 002",
+  "sg_root": "~/sg_run",
+  "sg_python": "~/miniconda3/envs/sg/bin/python",
+  "sg_config": "configs/example/waymo_train_002_12gb.yaml",
+  "iteration": 30000,
+  "sparsedrive_root": "/mnt/d/Git/SparseDrive",
+  "sparsedrive_python": "~/sparsedrive_bridge/venv/bin/python",
+  "checkpoint": "~/sparsedrive_bridge/ckpt/sparsedrive_stage2.pth",
+  "simwam_root": "/mnt/d/Git/SimWAM",
+  "simwam_python": "~/miniconda3/envs/simwam/bin/python",
+  "assets": "/mnt/d/SparseDrive_runs",
+  "gpu_gb": 4.0,
+  "lidar_forward": 0.985793,
+  "start": 20,
+  "steps": 8,
+  "seed": 42
+}

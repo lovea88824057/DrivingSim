@@ -1,0 +1,142 @@
+# DrivingSim
+
+用同一份 Waymo 002 动态 Street Gaussians 场景比较 SparseDrive 和 SimWAM 的闭环轨迹。环境负责相机、交通参与者、自车控制和评估。模型仓库保留网络、采样分布、损失、反向传播和优化器。模型进程直接导入 `drivingsim`，渲染器独立运行。
+
+## 先看本机结果
+
+Windows 下用 Edge 或 Chrome 打开 `D:\Git\DrivingSim\runs\waymo002\comparison.html`。这是离线文件，帧和图表已经内嵌。运行结果不进 Git。预览和实测统计见 [Waymo 002 实验记录](docs/waymo002.md)。
+
+- 右上选择两模型基线、两模型训练后，或任一模型训练前后。青色和橙色始终对应左、右实验。
+- 选“前车制动”，拖到 0 秒核对相同初始画面，再到 3 秒观察右偏与跟车风险。滑动叠图可比较路沿和 SUV 在视野中的位置。
+- “已执行”用日志路径为参考，“当前预测”以各自当前车头为前方，两图坐标系不同。选“后车跟随”和“双车位置”观察后车响应，前视相机看不到后方。
+- 空格播放，方向键逐帧，数字键切场景。点状态曲线可以跳转。“评估结果”查看整回合统计，右上导出当前组合的逐帧 CSV。
+
+## 在这台机器重跑
+
+WSL Ubuntu 24.04，两套模型环境已经可编辑安装。脚本会进入仓库根目录，设置 WSL 的 CUDA 动态库路径。请使用新的输出目录以保护已有实验。
+
+```bash
+cd /mnt/d/Git/DrivingSim
+# 只做同场景对比，去掉 --cases 参数则运行全部 5 组
+bash scripts/compare.sh --cases lead_brake cutin
+
+# 一键执行基线、两种短训练、重新加载参数、复评、合并报告
+bash scripts/experiment.sh --smoke --cases lead_brake
+
+# 单独启动任一模型的训练入口
+bash scripts/train.sh sparsedrive --smoke
+bash scripts/train.sh simwam --smoke
+```
+
+每条命令的输出都在 `runs/` 下的独立时间戳目录，末尾会打印位置。可用 `RUN_DIR=runs/try01` 指定目录。`experiment.sh` 的合并回放在该目录的 `base/comparison.html`。`--cases` 只选评估场景。`--smoke` 需要放在最前，每模型用 21 m 前车制动采样两回合，更新一组参数。去掉它将运行 [config.py](drivingsim/config.py) 的 4 组训练条件，每组 6 回合，当前验证范围为短训练。
+
+已有训练文件可直接复评。用最后一条命令重建当前合并报告只读原有回合记录和图片，无需启动模型。
+
+```bash
+cd /mnt/d/Git/DrivingSim
+RUN_DIR=runs/retest bash scripts/compare.sh \
+  --sparsedrive-patch runs/train_sparse/adapter.pt \
+  --simwam-patch runs/train_simwam/longitudinal.pt
+
+~/sparsedrive_bridge/venv/bin/python -m drivingsim report \
+  --out runs/waymo002 --after runs/patch_pair
+```
+
+`--out` 是第一组结果目录，`--after` 是第二组。两组须包含相同的评估场景。每组都有各模型的 `metrics.json`、各场景的 `episode.json` 和前视 PNG，以及公共的 `audit.json`、`timeline.csv` 和 `index.html`。合并报告写入第一组目录。重建报告会刷新 HTML、审计和 CSV。
+
+## 训练项目如何引用
+
+两个模型共享同一份源码。移动仓库或新建环境时重新可编辑安装，两边无需同步复制文件。
+
+```bash
+cd /mnt/d/Git/DrivingSim
+bash scripts/install.sh
+# 若只装一个环境，在所需环境中执行
+python -m pip install -e /mnt/d/Git/DrivingSim --no-build-isolation --no-deps
+```
+
+以下代码在 SparseDrive 的 Python 中可直接运行。换成 SimWAM 时切换到它的 Python，将适配器导入改为 `from drivingsim.policies.simwam import SimWAM as Adapter`。命令行示例见 [examples/sample.py](examples/sample.py)。
+
+```python
+from tempfile import TemporaryDirectory
+from drivingsim import DrivingEnv, settings, scenario
+from drivingsim.policies.sparsedrive import SparseDrive as Adapter
+
+cfg = settings("/mnt/d/Git/DrivingSim/waymo002.json")
+with TemporaryDirectory() as work, DrivingEnv(cfg, work) as env:
+    policy = Adapter.load(cfg)
+    case = scenario("lead_brake", distance=25)
+    case["events"][0]["acceleration_mps2"] = -3.5
+    episode = env.rollout(policy, case)
+    print(episode.metrics)
+```
+
+已加载模型时，用 `SparseDrive(model)` 或 `SimWAM(model, predict, context)` 绑定已有网络，可保持优化器、参数引用和训练钩子。SparseDrive 需传入已解包装并配置三路相机推理的模型。SimWAM 的 `predict(model, rgb, state, context)` 返回自车系轨迹。一个训练进程保持一个 `DrivingEnv` 上下文，不要在每个采样回合重新加载权重或 3DGS。每个并发环境必须用独立工作目录。
+
+```python
+# 训练器示意。policy 的 forward hook 负责探索并保存样本，trainer 由训练项目实现。
+from drivingsim.training import groups
+
+with DrivingEnv(cfg, work_dir) as env:
+    for case, stats in groups(env, policy, size=6):
+        trainer.update(stats)
+```
+
+- `groups` 逐组采样，返回场景和每条回合的指标。更新完成后再取下一组。可传 `before_episode(j)` 重置采样器、`transform(obs, plan)` 修改动作、`reward(rows)` 替换回报函数。确定性策略需要训练侧注入探索才能产生有效的组内差异。
+- `rollout` 自动重置模型缓存和交通状态。默认只保留内存轨迹与渲染通信所需的临时文件，不保存回放图，不在终止帧推理。传入 `output=新目录` 时保存回放并额外预测终止帧，仅用于展示。
+- 自定义模型实现 `reset()`、`__call__(obs)`、`rig` 和 `warmup`。单前视用 `front, 0`，三路用 `sparse, 4`。返回二维数组，每行是前向、左向位移，单位米，时间间隔 0.5 s，至少 6 点。
+- 自定义采样循环可调用 `policy.reset()`、`obs = env.reset(case, policy.rig, warmup=policy if policy.warmup else None)`，再循环 `obs, done = env.step(policy(obs))`。终止后用 `drivingsim.score(env.rows)` 计分。状态含 `obs.packet`、`obs.proprio`、`obs.frame`、`obs.t`、`obs.active`。四帧预热和终止帧的 active 为假。
+
+### 排查重复运行的差异
+
+新评估在 `episode.json` 的 `initial_inputs` 记录模型预处理前相机图像、投影矩阵、位姿、时间戳、相机编号和自车状态的 SHA-256。三路策略同时记录四帧预热输入。合并两次运行时，若同一模型的初始输入哈希均可用且不一致，报告会拒绝配对。跨模型仅比较公共显示图与场景状态，因为两种输入相机配置不同。
+
+合并后的 `comparison_audit.json` 给出每个场景、每种模型的首帧显示图误差、是否验证初始输入哈希、首条规划的最大坐标差和横向 MAE 变化。早期记录没有哈希时，`input_hashes_verified` 为假，仍执行显示图和状态校验。这些检查无法保证 GPU 算子或模型内部计算完全一致。
+
+### 模型侧训练入口
+
+| 项目 | 相对路径 | 更新内容 |
+| --- | --- | --- |
+| SparseDrive | `tools/closed_loop/train_drivingsim.py` | 复用本项目 `grpo_lora.LateralLoRA`，在最后一个规划回归层横向输出行上学习 rank 2 增量，保存 `adapter.pt` |
+| SimWAM | `wsl/train_drivingsim.py` | 对动作专家前向输出偏置做高斯探索，只更新 `action_expert.head.bias[0]`，保存 `longitudinal.pt` |
+
+两者采用组内相对优势和裁剪目标，冻结其余模型参数。策略采样和更新由各自项目负责，环境不对渲染和车辆动力学反传。SimWAM 训练增加了跟车风险惩罚，复评统一使用 [rewards.py](drivingsim/rewards.py)。[patches.py](drivingsim/policies/patches.py) 在新加载的基线上应用一次小参数文件，原始权重不变。
+
+## 架构与数据流
+
+```mermaid
+flowchart LR
+    C[场景 JSON 与日志] --> E[DrivingEnv.reset]
+    E --> R[Street Gaussians 子进程]
+    R -->|相机与标定| O[Observation]
+    O --> S[SparseDrive 三路图像]
+    O --> W[SimWAM 单目与自车状态]
+    S -->|6 点| A[统一自车系轨迹]
+    W -->|8 点取前 6 点| A
+    A --> B[自行车模型跟踪]
+    B --> T[脚本前车或规则后车]
+    T -->|新位姿和新时间戳| R
+    T -->|回合结束| M[公共指标与回报]
+    M --> P[模型侧训练器]
+    M --> V[配对检查和 HTML 回放]
+```
+
+单次运行只启用一个模型。两模型对比在 12 GB 显卡上顺序启动两个 Python，各自复用一个 3DGS 渲染子进程。控制消息用 JSON 行，图像和矩阵用临时 NPZ 传递。两模型共用 [env.py](drivingsim/env.py)、[geometry.py](drivingsim/geometry.py)、[traffic.py](drivingsim/traffic.py) 和 [renderer.py](drivingsim/renderer.py)。[sg_worker.py](drivingsim/sg_worker.py) 在 3DGS 环境中加载场景，核验实际渲染的目标车位姿。
+
+## 调整场景
+
+[scenarios](drivingsim/scenarios) 提供模板。默认 `scenario(name)` 的距离由 [CASES](drivingsim/config.py) 覆盖。用 `scenario("cutin", 26)` 设前车初始纵向距离，`spawn.left_m` 为左正，`spawn.speed_mps` 可设数值或 `"ego"`。目标为 002 场景 track 6 重新放置并着色，排除 track 4。切换数据时应重新核对资产编号和可渲染时间段。
+
+脚本事件支持 `brake`、`accelerate` 和 `lane_change`，分别设置起始秒、持续秒、加速度或目标横向距离。同轴事件不能重叠。响应后车 `follower` 从后方 15 m 出发，初速比自车快 2 m/s，使用 [simple_rule_step](drivingsim/traffic.py) 根据车距、时距和 TTC 巡航、跟随或制动。其余四种前车按脚本运行。背景交通沿用日志。
+
+## 依赖与复现边界
+
+- Python ≥ 3.10，NumPy、Pillow，安装时需要 setuptools ≥ 64 和 wheel。安装脚本保留现有 PyTorch、CUDA 及模型依赖。训练入口和模型权重分别保留在外部项目中。此仓库不含数据、模型权重或原项目的完整环境。
+- 本机 [waymo002.json](waymo002.json) 已设置三个 Python。换机器时复制为 `local.json`，运行 `DRIVINGSIM_CONFIG=local.json bash scripts/compare.sh`。仓库、Python 与资产路径可用绝对路径、用户家目录或相对配置文件的路径。`sg_config` 相对 `sg_root`，迭代数用于校验渲染器加载的检查点。
+- Street Gaussians 需要本机 `~/sg_run` 的已处理 Waymo 002 数据、配置和第 30000 次迭代的模型。SparseDrive 需要现有 Stage 2 checkpoint、OpenMMLab 环境和本机兼容性修改。SimWAM 需要本机 `wsl/waymo_policy.py`、NAVSIM 配置、仓库下的 Wan2.2 VAE、`assets/simwam_int8` 和 `assets/umt5/context.pt`。本机预测代码固定种子 42。两个模型不需要互相导入。
+- 在仓库根目录用任一模型的 Python 执行 `python -m unittest discover -s tests`。单测用模拟渲染器检查接口。实际 GPU 验证见实验记录。
+- 几何、交通参与者、渲染桥接及 SparseDrive 推理逻辑复用了本机 SparseDrive 项目的部分实现。原协议见 [LICENSE.sparsedrive](LICENSE.sparsedrive)。使用外部模型、场景数据和渲染结果时还需遵循相应项目及数据集的许可。
+
+### 运行耗时
+
+SimWAM 启动时读取 61 个分片。若在 `/mnt/d` 上冷启动较慢，可观察 `loading shard` 日志。长训练复用环境和模型以摊薄启动耗时。需要多次启动时，可将分片与文本缓存放在 WSL 的原生文件系统中，再把本机配置的 `assets` 指向包含 `simwam_int8/` 和 `umt5/` 的目录。对比脚本控制两模型依次运行，训练入口也应按顺序执行，避免同时占满显存。
