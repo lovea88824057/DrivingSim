@@ -1,6 +1,6 @@
 # DrivingSim
 
-在同一份 Waymo 002 动态 Street Gaussians 场景上编辑交通、生产孪生数据，或比较 SparseDrive 和 SimWAM 的闭环轨迹。默认保留车辆原色。旧实验回放中的红色 SUV 属于历史配置。
+DrivingSim 提供三个独立入口和两种场景后端。Waymo 002 的车辆编辑、孪生数据生产和双模型闭环默认使用 **Street Gaussians**。新增 **[StreetForward](docs/streetforward.md)** 分支，用于从单目前视序列重建、缓存场景和查询新时刻或新位姿。默认保留车辆原色。旧实验回放中的红色 SUV 属于历史配置。
 
 | 独立模块 | 用途 | WSL 仓库根目录运行 |
 | --- | --- | --- |
@@ -12,19 +12,41 @@
 
 ## 整体架构
 
-三条入口共享 [SceneSession](drivingsim/session.py) 的日志、道路参考线和常驻渲染器。下方第一张图说明独立入口，第二张图展开规划模型闭环。
+第一张图按使用目的选入口。原有三个入口共享 [SceneSession](drivingsim/session.py) 的日志、道路参考线和常驻渲染器。StreetForward 接在数据生成与自车回放两处，单独运行时不需要启动编辑器，也不需要加载 Street Gaussians 的场景权重。
 
 ```mermaid
 flowchart TB
-    UI["场景编辑器 · 实时预览"] --> E["SceneEditor"]
-    D["Data Generator · 批量配置"] --> E
-    E -->|相机帧与车辆状态| D
-    D --> F["PNG · JSON · MP4 · 配对回放"]
-    P["SparseDrive 或 SimWAM"] <--> L["DrivingEnv"]
+    subgraph Entrances["三个独立入口"]
+        UI["Scene Editor · 交互预览"]
+        D["Data Generator · 批量生成"]
+        L["Closed-loop Simulator · 规划与执行"]
+    end
+    UI --> E["SceneEditor · 车辆编辑"]
+    D --> E
     E --> S["SceneSession · 日志与道路"]
-    L --> S
-    S <--> G["Street Gaussians 渲染子进程"]
+    L --> ENV["DrivingEnv · 自车与其他车辆"]
+    ENV --> S
+    S <--> G["Street Gaussians · 逐场景优化与多相机渲染"]
+    E --> F["配对片段 · PNG 与标定"]
+    F --> C["前视序列与时间戳"]
+    W["原始 Waymo 日志"] --> C
+    C --> M["StreetForward · 前馈重建，需授权权重"]
+    M --> K["静态与动态高斯缓存"]
+    K --> R["StreetForward 官方渲染器"]
+    R --> O["时空插值 · RGB / 深度 / 透明度"]
+    L --> Q["StreetForwardReplay · 单前视自车"]
+    Q <-->|相机位姿与图像| R
+    H["仅诊断 · 本机 LiDAR 几何"] -.-> K
 ```
+
+| 任务 | Street Gaussians | StreetForward |
+| --- | --- | --- |
+| 场景来源 | 已训练的 Waymo 002 场景与车辆轨迹 | 原始前视序列或生成器导出的片段。官方前馈推理需授权权重 |
+| 车辆复制、换道与响应 | 按 track ID 操作，默认保留原色 | 可读取上游编辑后的图像。没有可直接操控的车辆 ID |
+| 数据生成 | 三路相机、日志和编辑版本配对 | 单前视渲染、时间插值与相机横移。支持缓存重载 |
+| 规划与训练 | SparseDrive、SimWAM 双模型对比及训练采样 | SimWAM 单前视回放接口。暂不提供碰撞奖励、训练或 SparseDrive 多相机输入 |
+
+**验证范围**　WSL 已通过三个原有模块的实测。StreetForward 已用 Waymo 002 的真实 RGB 和 LiDAR 几何验证官方渲染器及缓存。真实 SimWAM 已用该诊断缓存完成 3 步自车回放。预训练重建仍待 [Hugging Face 授权](https://huggingface.co/yzrcnnnn/streetforward)。[复现命令和结果说明](docs/streetforward.md) 区分两种缓存来源。
 
 **共享仿真环境 + 独立模型适配器 + 模型侧训练器**。下图按代码归属展示各模块的分工。两条模型分支每次只启用一条，做对比时依次运行。要看一个回合里各模块的调用顺序，见[闭环数据流](#闭环数据流)。
 
@@ -54,6 +76,13 @@ flowchart TB
         G["Waymo 002 动态场景"] --> I["新位姿多相机渲染"]
     end
 
+    subgraph SF["StreetForward · 单前视分支"]
+        F["前馈重建或诊断缓存"] --> H["时空渲染"]
+        H <-->|前视图与新位姿| Q["StreetForwardReplay"]
+    end
+
+    SW <-->|前视适配器| Q
+    Q <-->|计划与位姿| B
     SD <--> A
     SW <--> A
     B -->|自车位姿| G
@@ -63,13 +92,26 @@ flowchart TB
     R -.->|分组采样| RL2
 ```
 
-实线表示模块间的数据交换与参数更新，虚线表示训练时回传给当前训练器的回合指标。适配器和 `DrivingEnv` 都在当前模型的 Python 进程中运行，只有渲染器使用独立的 3DGS 环境。
+第二张图中，虚线表示训练时回传给当前训练器的回合指标。Street Gaussians 使用独立渲染子进程。StreetForward 先离线保存缓存，再在 SimWAM 进程中加载渲染器。两条路径共用自车控制和观测类型，只有 DrivingEnv 路径接入车辆响应和训练回报。
 
 | 想改什么 | 从哪里入手 |
 | --- | --- |
 | 模型输入、输出和坐标转换 | [SparseDrive 适配器](drivingsim/policies/sparsedrive.py) 或 [SimWAM 适配器](drivingsim/policies/simwam.py) |
 | 自车如何执行轨迹、其他车如何响应 | [自车控制](drivingsim/geometry.py)、[脚本车辆](drivingsim/actors.py)、[响应规则](drivingsim/traffic.py) |
 | 奖励、采样和权重更新 | [公共回报](drivingsim/rewards.py)、[分组采样](drivingsim/training.py)、[模型侧训练入口](#模型侧训练入口) |
+
+## 快速体验 StreetForward
+
+```bash
+cd /mnt/d/Git/DrivingSim
+bash scripts/streetforward.sh prepare
+# 仅在本机可信的 Waymo 预处理数据上运行，输出目录须为新目录
+bash scripts/streetforward.sh render-check --trust-local-depth --stride 5 --between 1 --out runs/sf_demo
+bash scripts/streetforward.sh render --cache runs/sf_demo/cache --right-m 0.5 --out runs/sf_right
+bash scripts/streetforward.sh simwam --cache runs/sf_demo/cache --out runs/sf_simwam
+```
+
+打开 `runs/sf_demo/index.html` 对照输入和渲染帧。上面使用的是渲染器诊断数据，不能据此评价重建画质或模型驾驶能力。正式重建使用 [infer 命令](docs/streetforward.md)。
 
 ## 先看本机结果
 
@@ -173,7 +215,7 @@ with DrivingEnv(cfg, work_dir) as env:
 
 ## 闭环数据流
 
-把[整体架构](#整体架构)中的一条模型分支展开，就能看到一次 [`DrivingEnv.rollout()`](drivingsim/env.py) 如何运行。这里将当前模型和它的适配器合为一列。SparseDrive 使用三路图像，输出 6 点。SimWAM 使用单前视和自车状态，输出 8 点。两者都用前 6 点跟踪，每次只执行约 0.5 秒。
+下面只展开 Street Gaussians 路径。StreetForward 的缓存与逐帧回放见[时序图](docs/streetforward.md#缓存与回放)。把[整体架构](#整体架构)中的一条模型分支展开，就能看到一次 [`DrivingEnv.rollout()`](drivingsim/env.py) 如何运行。这里将当前模型和它的适配器合为一列。SparseDrive 使用三路图像，输出 6 点。SimWAM 使用单前视和自车状态，输出 8 点。两者都用前 6 点跟踪，每次只执行约 0.5 秒。
 
 ```mermaid
 sequenceDiagram
@@ -211,7 +253,7 @@ sequenceDiagram
 
 ## 调整场景
 
-[scenarios](drivingsim/scenarios) 提供模板。默认 `scenario(name)` 的距离由 [CASES](drivingsim/config.py) 覆盖。用 `scenario("cutin", 26)` 设前车初始纵向距离，`spawn.left_m` 为左正，`spawn.speed_mps` 可设数值或 `"ego"`。目标为 002 场景 track 6 重新放置并着色，排除 track 4。切换数据时应重新核对资产编号和可渲染时间段。
+[scenarios](drivingsim/scenarios) 提供模板。默认 `scenario(name)` 的距离由 [CASES](drivingsim/config.py) 覆盖。用 `scenario("cutin", 26)` 设前车初始纵向距离，`spawn.left_m` 为左正，`spawn.speed_mps` 可设数值或 `"ego"`。目标为 002 场景 track 6 重新放置，默认保留原色，排除 track 4。切换数据时应重新核对资产编号和可渲染时间段。
 
 脚本事件支持 `brake`、`accelerate` 和 `lane_change`，分别设置起始秒、持续秒、加速度或目标横向距离。同轴事件不能重叠。响应后车 `follower` 从后方 15 m 出发，初速比自车快 2 m/s，使用 [simple_rule_step](drivingsim/traffic.py) 根据车距、时距和 TTC 巡航、跟随或制动。其余四种前车按脚本运行。背景交通沿用日志。
 

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DrivingSim · StreetForward 回放</title>
+<style>
+*{box-sizing:border-box}body{background:#0a131e;color:#ecf2f8;margin:5vw auto;width:min(1200px,94vw);font:16px/1.6 system-ui}
+small{color:#68e1cb;letter-spacing:2px}h1{font-size:clamp(25px,4vw,40px);margin:8px 0}
+p{color:#b9cbdc}#warning{color:#ffc476}section,nav{display:flex;gap:16px;align-items:center}
+figure{flex:1;margin:0;background:#132335;overflow:hidden;border:1px solid #284359;border-radius:12px}
+figcaption{padding:10px 16px}img{display:block;width:100%;aspect-ratio:var(--ar,1.5);object-fit:contain;background:#030910}
+nav{margin:20px 0;flex-wrap:wrap}button{border:none;border-radius:9px;padding:10px 17px;color:#061423;background:#68e1cb;font-weight:bold;cursor:pointer}
+input{flex:1;accent-color:#68e1cb}output{font-variant-numeric:tabular-nums}
+@media(max-width:670px){section{display:grid;grid-template-columns:100%}}
+</style>
+<small>DRIVINGSIM &nbsp; / &nbsp; STREETFORWARD</small>
+<h1 id="title"></h1><p id="warning"></p>
+<section>
+<figure><figcaption id="label"></figcaption><img id="ref" alt="无本地源帧"></figure>
+<figure><figcaption id="caption"></figcaption><img id="view" alt="渲染"></figure>
+</section>
+<nav><button id="play">播放</button><input id="seek" aria-label="选择帧" type="range" min="0" value="0"><button id="switch">查看透明度</button></nav>
+<output id="stat"></output><p>方向键逐帧查看。插值时左侧保留前一输入帧。透明度越亮，表示高斯覆盖越充分。</p>
+<script>
+const data=__DATA__, el=id=>document.getElementById(id),seek=el('seek');
+let alpha=false, timer;
+el('title').textContent=data.check?'Waymo LiDAR · 渲染器检查':'StreetForward · 单目前馈重建';
+el('warning').textContent=data.check?'仅验证渲染接口。几何来自稀疏激光点，空白区域缺少覆盖。未使用预训练重建权重。':'单目尺度根据日志相机位移估算。';
+if(data.replay){
+ el('title').textContent='SimWAM · 同时刻自车视角对比';
+ el('switch').hidden=true;
+ document.querySelector('output+p').textContent='两侧共用同一渲染缓存。偏移相对同一时刻的日志自车，向前和向左为正。';
+ document.documentElement.style.setProperty('--ar','1.75');
+}
+seek.max=data.frames.length-1;
+function show(){
+ const i=+seek.value,[t,a,ref,src,v,dx,dy]=data.frames[i];
+ if(data.replay){
+  el('ref').src=ref;
+  el('view').src=String(i).padStart(4,'0')+'.png';
+  el('label').textContent='日志位姿 · 帧 '+src;
+  el('caption').textContent='SimWAM 执行位姿 · '+v.toFixed(2)+' m/s';
+  el('stat').textContent=t.toFixed(3)+' s　前向偏移 '+dx.toFixed(3)+' m　左向偏移 '+dy.toFixed(3)+' m';
+  return;
+ }
+ el('label').textContent=src===null?'前一输入帧 · 插值参考':'输入帧 '+src;
+ if(ref)el('ref').src=ref;else el('ref').removeAttribute('src');
+ el('caption').textContent=(alpha?'透明度':'渲染 RGB')+' · 相机向右 '+data.right+' m';
+ el('view').src=String(i).padStart(4,'0')+(alpha?'_alpha':'')+'.png';
+ el('stat').textContent=(i+1)+' / '+data.frames.length+'　'+t.toFixed(3)+' s　平均透明度 '+a.toFixed(3);
+}
+seek.oninput=show;
+el('switch').onclick=()=>{alpha=!alpha;el('switch').textContent=alpha?'查看 RGB':'查看透明度';show()};
+el('play').onclick=()=>{if(timer){clearInterval(timer);timer=null}else timer=setInterval(()=>{seek.value=(+seek.value+1)%data.frames.length;show()},330);el('play').textContent=timer?'暂停':'播放'};
+document.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();seek.value=+seek.value+(e.key==='ArrowRight'?1:-1);show()}};
+show();
+</script></html>
